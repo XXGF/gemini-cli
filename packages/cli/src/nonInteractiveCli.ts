@@ -4,6 +4,28 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @fileoverview Headless（非交互）模式的执行器。
+ *
+ * 本文件实现了 Gemini CLI 的非交互模式，用于脚本、CI/CD 和管道场景。
+ *
+ * 主要职责：
+ * - 接收单次用户输入（通过 --prompt 或 stdin）
+ * - 驱动完整的 Agent 循环（模型调用 → 工具执行 → 结果反馈）
+ * - 支持多种输出格式：纯文本、JSON、流式 JSON
+ * - 支持 Ctrl+C 取消（通过 stdin keypress 监听）
+ * - 支持会话恢复（--resume）
+ * - 支持斜杠命令和 @命令处理
+ *
+ * 与交互模式的区别：
+ * - 无 React/Ink UI，直接写入 stdout/stderr
+ * - 单次输入单次输出，无多轮对话
+ * - 工具确认通过策略引擎自动处理（无用户交互）
+ *
+ * @module cli/nonInteractiveCli
+ * @layer CLI - Headless Mode
+ */
+
 import type {
   Config,
   ToolCallRequestInfo,
@@ -55,6 +77,18 @@ interface RunNonInteractiveParams {
   resumedSessionData?: ResumedSessionData;
 }
 
+/**
+ * 运行非交互模式的主函数。
+ *
+ * 完整流程：
+ * 1. 初始化环境（控制台、取消监听、输出格式化器）
+ * 2. 处理输入（斜杠命令 / @命令 / 纯文本）
+ * 3. 创建 GeminiClient 和 Scheduler
+ * 4. 进入 Agent 循环（流式响应 → 工具调用 → 下一轮）
+ * 5. 输出结果并退出
+ *
+ * @param params - 运行参数，包含配置、设置、输入、提示 ID 和可选的恢复数据
+ */
 export async function runNonInteractive({
   config,
   settings,

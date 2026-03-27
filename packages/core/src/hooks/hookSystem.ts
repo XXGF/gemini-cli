@@ -4,6 +4,37 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @fileoverview HookSystem — Hook 系统的门面类。
+ *
+ * 本文件实现了 Gemini CLI 的 Hook 系统，允许用户在 Agent 生命周期的
+ * 关键节点注入自定义逻辑（如 Shell 命令）。
+ *
+ * 支持的 Hook 事件：
+ * - SessionStart / SessionEnd — 会话开始/结束
+ * - BeforeAgent / AfterAgent — Agent 循环前/后
+ * - BeforeModel / AfterModel — 模型调用前/后
+ * - BeforeTool / AfterTool — 工具执行前/后
+ * - BeforeToolSelection — 工具选择前（可修改 toolConfig）
+ * - PreCompress — 上下文压缩前
+ * - Notification — 通知事件（如工具确认请求）
+ *
+ * 架构组件：
+ * - {@link HookRegistry} — Hook 注册与加载（从配置文件）
+ * - {@link HookPlanner} — 根据事件类型和 matcher 匹配要执行的 Hook
+ * - {@link HookRunner} — 执行 Hook 命令（Shell 子进程）
+ * - {@link HookAggregator} — 聚合多个 Hook 的执行结果
+ * - {@link HookEventHandler} — 事件总线，协调上述组件
+ *
+ * 设计模式：
+ * - 门面模式（Facade）：HookSystem 对外提供统一的 fire*Event 接口
+ * - 责任链模式：多个 Hook 按优先级链式执行
+ * - 观察者模式：通过事件名订阅和触发
+ *
+ * @module hooks/hookSystem
+ * @layer Core Engine - Hook System
+ */
+
 import type { Config } from '../config/config.js';
 import { HookRegistry, type HookRegistryEntry } from './hookRegistry.js';
 import { HookRunner } from './hookRunner.js';
@@ -146,6 +177,27 @@ function getNotificationMessage(
   }
 }
 
+/**
+ * Hook 系统的主门面类。
+ *
+ * 职责：
+ * - 初始化并协调所有 Hook 子组件（Registry、Planner、Runner、Aggregator、EventHandler）
+ * - 对外提供统一的 fire*Event 方法，隐藏内部复杂性
+ * - 支持编程式注册 Hook 和启用/禁用控制
+ *
+ * 使用方式：
+ * - 通过 `config.getHookSystem()` 获取实例
+ * - 在 GeminiClient、Scheduler 等核心组件中调用 fire*Event 方法
+ *
+ * @example
+ * ```ts
+ * const hookSystem = config.getHookSystem();
+ * const result = await hookSystem.fireBeforeToolEvent('write_file', { path: '/foo' });
+ * if (result?.shouldStopExecution()) {
+ *   // Hook 要求停止执行
+ * }
+ * ```
+ */
 export class HookSystem {
   private readonly hookRegistry: HookRegistry;
   private readonly hookRunner: HookRunner;

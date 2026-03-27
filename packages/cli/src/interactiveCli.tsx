@@ -4,6 +4,36 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @fileoverview 交互式 CLI 的 UI 启动器。
+ *
+ * 本文件负责初始化和渲染基于 React/Ink 的交互式终端 UI。
+ *
+ * 主要职责：
+ * - 配置终端环境（备用屏幕、鼠标事件、行包裹）
+ * - 构建 React 组件树（Context Providers 嵌套）
+ * - 启动 Ink 渲染引擎
+ * - 注册清理回调（鼠标事件、行包裹、组件卸载）
+ * - 检查更新并处理自动更新
+ *
+ * React 组件树结构：
+ * ```
+ * SettingsContext
+ *   └─ KeyMatchersProvider
+ *       └─ KeypressProvider
+ *           └─ MouseProvider
+ *               └─ TerminalProvider
+ *                   └─ ScrollProvider
+ *                       └─ OverflowProvider
+ *                           └─ SessionStatsProvider
+ *                               └─ VimModeProvider
+ *                                   └─ AppContainer
+ * ```
+ *
+ * @module cli/interactiveCli
+ * @layer CLI - UI Layer
+ */
+
 import React from 'react';
 import { render } from 'ink';
 import { basename } from 'node:path';
@@ -47,8 +77,22 @@ import { isAlternateBufferEnabled } from './ui/hooks/useAlternateBuffer.js';
 import { OverflowProvider } from './ui/contexts/OverflowContext.js';
 import { profiler } from './ui/components/DebugProfiler.js';
 
+/** 慢渲染阈值（毫秒），超过此值的渲染将被记录到遥测中 */
 const SLOW_RENDER_MS = 200;
 
+/**
+ * 启动交互式终端 UI。
+ *
+ * 初始化终端环境、构建 React 组件树并通过 Ink 渲染。
+ * 支持备用屏幕模式、屏幕阅读器模式、shpool 兼容等。
+ *
+ * @param config - 全局配置实例
+ * @param settings - 已加载的设置
+ * @param startupWarnings - 启动警告列表
+ * @param workspaceRoot - 工作区根目录，默认为当前目录
+ * @param resumedSessionData - 可选的恢复会话数据
+ * @param initializationResult - 初始化结果（包含 IDE 连接状态等）
+ */
 export async function startInteractiveUI(
   config: Config,
   settings: LoadedSettings,
@@ -184,6 +228,15 @@ export async function startInteractiveUI(
   registerCleanup(setupTtyCheck());
 }
 
+/**
+ * 设置终端窗口标题。
+ *
+ * 在应用启动时设置初始标题，并在进程退出时清除标题。
+ * 支持动态标题和状态显示配置。
+ *
+ * @param title - 窗口标题（通常为工作区文件夹名）
+ * @param settings - 已加载的设置
+ */
 function setWindowTitle(title: string, settings: LoadedSettings) {
   if (!settings.merged.ui.hideWindowTitle) {
     // Initial state before React loop starts

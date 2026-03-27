@@ -4,6 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @fileoverview ContentGenerator — 内容生成器接口与工厂。
+ *
+ * 本文件定义了：
+ * - {@link ContentGenerator} 接口：抽象的内容生成能力（生成、流式生成、Token 计数、嵌入）
+ * - {@link AuthType} 枚举：支持的认证方式（OAuth、API Key、Vertex AI 等）
+ * - {@link createContentGenerator} 工厂函数：根据认证类型创建对应的生成器实例
+ *
+ * 生成器装饰器链：
+ * GoogleGenAI.models / CodeAssist → LoggingContentGenerator → RecordingContentGenerator(可选)
+ *
+ * @module core/contentGenerator
+ * @layer Core Engine
+ */
+
 import {
   GoogleGenAI,
   type CountTokensResponse,
@@ -30,7 +45,13 @@ import { getVersion, resolveModel } from '../../index.js';
 import type { LlmRole } from '../telemetry/llmRole.js';
 
 /**
- * Interface abstracting the core functionalities for generating content and counting tokens.
+ * 内容生成器的抽象接口。
+ *
+ * 所有与 LLM 的交互都通过此接口进行，支持多种实现：
+ * - GoogleGenAI SDK 直接调用（API Key / Vertex AI）
+ * - Code Assist OAuth 调用（Login with Google）
+ * - Fake 实现（用于测试）
+ * - Recording 装饰器（用于录制响应）
  */
 export interface ContentGenerator {
   generateContent(
@@ -56,6 +77,12 @@ export interface ContentGenerator {
   paidTier?: GeminiUserTier;
 }
 
+/**
+ * 认证类型枚举。
+ *
+ * 决定了如何初始化 ContentGenerator 以及使用哪个 API 端点。
+ * 优先级检测顺序见 {@link getAuthTypeFromEnv}。
+ */
 export enum AuthType {
   LOGIN_WITH_GOOGLE = 'oauth-personal',
   USE_GEMINI = 'gemini-api-key',
@@ -66,12 +93,15 @@ export enum AuthType {
 }
 
 /**
- * Detects the best authentication type based on environment variables.
+ * 从环境变量检测最佳认证类型。
  *
- * Checks in order:
- * 1. GOOGLE_GENAI_USE_GCA=true -> LOGIN_WITH_GOOGLE
- * 2. GOOGLE_GENAI_USE_VERTEXAI=true -> USE_VERTEX_AI
- * 3. GEMINI_API_KEY -> USE_GEMINI
+ * 检测优先级（从高到低）：
+ * 1. `GOOGLE_GENAI_USE_GCA=true` → LOGIN_WITH_GOOGLE
+ * 2. `GOOGLE_GENAI_USE_VERTEXAI=true` → USE_VERTEX_AI
+ * 3. `GEMINI_API_KEY` 存在 → USE_GEMINI
+ * 4. `CLOUD_SHELL=true` 或 `GEMINI_CLI_USE_COMPUTE_ADC=true` → COMPUTE_ADC
+ *
+ * @returns 检测到的认证类型，未检测到则返回 undefined
  */
 export function getAuthTypeFromEnv(): AuthType | undefined {
   if (process.env['GOOGLE_GENAI_USE_GCA'] === 'true') {
@@ -162,6 +192,22 @@ export async function createContentGeneratorConfig(
   return contentGeneratorConfig;
 }
 
+/**
+ * 根据配置创建 ContentGenerator 实例。
+ *
+ * 工厂方法，根据认证类型创建对应的生成器：
+ * - LOGIN_WITH_GOOGLE / COMPUTE_ADC → CodeAssist OAuth 生成器
+ * - USE_GEMINI / USE_VERTEX_AI / GATEWAY → GoogleGenAI SDK 生成器
+ * - fakeResponses 配置 → FakeContentGenerator（测试用）
+ *
+ * 所有生成器都会被 LoggingContentGenerator 装饰，可选被 RecordingContentGenerator 装饰。
+ *
+ * @param config - 内容生成器配置（包含 API Key、认证类型等）
+ * @param gcConfig - 全局 Config 实例
+ * @param sessionId - 可选的会话 ID
+ * @returns ContentGenerator 实例
+ * @throws 当认证类型不支持时抛出错误
+ */
 export async function createContentGenerator(
   config: ContentGeneratorConfig,
   gcConfig: Config,

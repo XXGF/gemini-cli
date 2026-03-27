@@ -4,6 +4,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @fileoverview GeminiClient — Gemini CLI 的核心客户端。
+ *
+ * 本文件实现了与 Gemini API 交互的顶层客户端，是整个 Agent 循环的入口。
+ * GeminiClient 负责：
+ * - 管理会话生命周期（初始化、重置、恢复）
+ * - 驱动多轮对话循环（processTurn → 模型响应 → 工具调用 → 下一轮）
+ * - 上下文窗口管理（压缩、工具输出遮蔽、Token 估算）
+ * - 循环检测与恢复（LoopDetectionService）
+ * - Hook 系统集成（BeforeAgent / AfterAgent 事件）
+ * - IDE 上下文注入（编辑器状态增量同步）
+ * - 模型路由与可用性降级
+ *
+ * @module core/client
+ * @layer Core Engine
+ */
+
 import {
   createUserContent,
   type GenerateContentConfig,
@@ -92,8 +109,30 @@ type BeforeAgentHookReturn =
   | { additionalContext: string | undefined }
   | undefined;
 
+/**
+ * Gemini CLI 的核心客户端类。
+ *
+ * 职责：
+ * - 封装与 Gemini API 的完整对话流程
+ * - 管理 Agent 循环（用户输入 → 模型响应 → 工具调用 → 结果反馈 → 下一轮）
+ * - 协调上下文压缩、循环检测、Hook 事件、IDE 上下文同步等横切关注点
+ *
+ * 设计模式：
+ * - 门面模式（Facade）：对外提供简洁的 `sendMessageStream` 接口，内部协调多个子系统
+ * - 异步生成器（AsyncGenerator）：通过 `yield` 流式输出事件，支持实时 UI 渲染
+ *
+ * @example
+ * ```ts
+ * const client = new GeminiClient(context);
+ * await client.initialize();
+ * for await (const event of client.sendMessageStream(request, signal, promptId)) {
+ *   // 处理流式事件：文本、工具调用、错误等
+ * }
+ * ```
+ */
 export class GeminiClient {
   private chat?: GeminiChat;
+  /** 当前会话的累计轮次数，用于 maxSessionTurns 限制检查 */
   private sessionTurnCount = 0;
 
   private readonly loopDetector: LoopDetectionService;
@@ -105,8 +144,9 @@ export class GeminiClient {
   private forceFullIdeContext = true;
 
   /**
-   * At any point in this conversation, was compression triggered without
-   * being forced and did it fail?
+   * 标记本次会话中是否曾发生过非强制压缩失败。
+   * 当自动压缩失败后，后续轮次将跳过自动压缩以避免重复浪费 Token，
+   * 但仍允许强制压缩（如用户手动触发）。
    */
   private hasFailedCompressionAttempt = false;
 
@@ -246,6 +286,10 @@ export class GeminiClient {
     }
   }
 
+  /**
+   * 初始化客户端，创建新的聊天会话。
+   * 必须在调用 `sendMessageStream` 之前调用。
+   */
   async initialize() {
     this.chat = await this.startChat();
     this.updateTelemetryTokenCount();
@@ -586,6 +630,27 @@ export class GeminiClient {
     );
   }
 
+  /**
+   * 处理单轮对话：发送请求到模型、接收流式响应、检测循环。
+   *
+   * 核心流程：
+   * 1. 检查会话轮次限制
+   * 2. 尝试压缩上下文 & 遮蔽大型工具输出
+   * 3. 估算请求 Token 数，检查上下文窗口溢出
+   * 4. 注入 IDE 编辑器上下文（如启用）
+   * 5. 执行循环检测
+   * 6. 路由模型选择（Router / Sticky / Availability）
+   * 7. 创建 Turn 并消费模型流式响应
+   * 8. 处理 nextSpeaker 检查（模型是否需要继续）
+   *
+   * @param request - 用户消息内容
+   * @param signal - 取消信号
+   * @param prompt_id - 提示 ID
+   * @param boundedTurns - 剩余可用轮次数
+   * @param isInvalidStreamRetry - 是否为无效流重试
+   * @param displayContent - 可选的显示内容
+   * @returns 异步生成器，产出事件流，最终返回 Turn 实例
+   */
   private async *processTurn(
     request: PartListUnion,
     signal: AbortSignal,
@@ -869,6 +934,26 @@ export class GeminiClient {
     return turn;
   }
 
+  /**
+   * 向模型发送消息并以流式方式返回响应事件。
+   *
+   * 这是 Agent 循环的主入口方法。它会：
+   * 1. 触发 BeforeAgent Hook（可拦截/注入上下文）
+   * 2. 调用 `processTurn` 执行单轮对话
+   * 3. 触发 AfterAgent Hook（可阻断/继续）
+   * 4. 处理 Hook 的 blocked 决策（递归发送继续消息）
+   *
+   * @param request - 用户消息内容（文本、图片等）
+   * @param signal - 用于取消操作的 AbortSignal
+   * @param prompt_id - 当前提示的唯一标识，用于关联同一轮对话的多次调用
+   * @param turns - 最大轮次数限制，默认 100，防止无限循环
+   * @param isInvalidStreamRetry - 是否为无效流重试（内部使用）
+   * @param displayContent - 可选的用户友好显示内容（用于录制）
+   * @param stopHookActive - 是否为 AfterAgent Hook 触发的继续调用
+   * @returns 异步生成器，产出 {@link ServerGeminiStreamEvent} 事件流，最终返回 {@link Turn}
+   *
+   * @throws {UnauthorizedError} 认证失败时抛出
+   */
   async *sendMessageStream(
     request: PartListUnion,
     signal: AbortSignal,
@@ -1027,6 +1112,20 @@ export class GeminiClient {
     return turn;
   }
 
+  /**
+   * 直接调用 Gemini API 生成内容（非流式）。
+   *
+   * 与 `sendMessageStream` 不同，此方法不参与 Agent 循环，
+   * 主要用于后台任务（如 nextSpeaker 检查、prompt-completion 等）。
+   * 内置重试、降级和可用性检查逻辑。
+   *
+   * @param modelConfigKey - 模型配置键（包含模型名和是否为聊天模型）
+   * @param contents - 对话内容列表
+   * @param abortSignal - 取消信号
+   * @param role - LLM 角色标识（用于遥测）
+   * @returns Gemini API 的生成内容响应
+   * @throws 当 API 调用最终失败时抛出错误
+   */
   async generateContent(
     modelConfigKey: ModelConfigKey,
     contents: Content[],
@@ -1160,6 +1259,20 @@ export class GeminiClient {
     }
   }
 
+  /**
+   * 尝试压缩聊天历史以释放上下文窗口空间。
+   *
+   * 压缩策略：
+   * - 当 Token 使用率超过阈值时自动触发
+   * - 使用模型生成历史摘要替换原始历史
+   * - 如果压缩后 Token 反而增加，则标记为失败并跳过后续自动压缩
+   * - 支持强制压缩（忽略失败标记）
+   *
+   * @param prompt_id - 当前提示 ID
+   * @param force - 是否强制压缩（忽略之前的失败记录）
+   * @param abortSignal - 可选的取消信号
+   * @returns 压缩结果信息，包含原始/新 Token 数和压缩状态
+   */
   async tryCompressChat(
     prompt_id: string,
     force: boolean = false,

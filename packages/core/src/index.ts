@@ -4,6 +4,28 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @fileoverview Gemini CLI Core 包的统一导出入口。
+ *
+ * 本文件是 `@google/gemini-cli-core` 包的公共 API 表面，负责将核心引擎的所有
+ * 模块按职责分组导出。外部消费者（CLI、SDK、A2A Server 等）通过此入口访问
+ * 核心功能，无需了解内部目录结构。
+ *
+ * 导出分组：
+ * - Config：配置管理、模型配置、存储
+ * - Core Logic：GeminiClient、GeminiChat、Turn、ContentGenerator
+ * - Scheduler：工具调度器及其类型
+ * - Tools：工具基类、注册表、内置工具实现
+ * - Agents：Agent 执行器、注册表、加载器
+ * - Hooks：Hook 系统（生命周期事件拦截）
+ * - MCP：Model Context Protocol 集成
+ * - Services：文件系统、Shell 执行、Git 等共享服务
+ * - Telemetry：遥测与日志
+ * - Utils：通用工具函数
+ *
+ * @module @google/gemini-cli-core
+ */
+
 // Export config
 export * from './config/config.js';
 export * from './config/agent-loop-context.js';

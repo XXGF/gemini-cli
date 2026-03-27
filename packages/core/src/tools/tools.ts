@@ -4,6 +4,31 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @fileoverview 工具系统的核心类型定义。
+ *
+ * 本文件定义了 Gemini CLI 工具系统的所有基础类型，包括：
+ *
+ * 核心抽象：
+ * - {@link ToolInvocation} 接口：已验证的工具调用实例（参数已验证，可直接执行）
+ * - {@link DeclarativeTool} 抽象类：工具定义基类（声明式工具模式）
+ * - {@link BaseDeclarativeTool} 抽象类：带自动参数验证的工具基类
+ * - {@link BaseToolInvocation} 抽象类：工具调用的便捷基类
+ *
+ * 设计模式：
+ * - Builder 模式：工具定义（DeclarativeTool）通过 `build()` 创建工具调用（ToolInvocation）
+ * - 参数验证与执行分离：build 阶段验证参数，execute 阶段执行操作
+ * - 策略集成：通过 MessageBus 与 PolicyEngine 交互，决定 allow/deny/ask_user
+ *
+ * 工具分类（{@link Kind}）：
+ * - Read/Search/Fetch：只读工具，可并行执行
+ * - Edit/Delete/Move/Execute：有副作用的工具，顺序执行
+ * - Agent/Communicate/Plan/Other：特殊用途工具
+ *
+ * @module tools/tools
+ * @layer Core Engine - Tool System
+ */
+
 import type { FunctionDeclaration, PartListUnion } from '@google/genai';
 import { ToolErrorType } from './tool-error.js';
 import type { GrepMatch } from './grep-utils.js';
@@ -39,8 +64,18 @@ export interface ExecuteOptions {
 }
 
 /**
- * Represents a validated and ready-to-execute tool call.
- * An instance of this is created by a `ToolBuilder`.
+ * 已验证的工具调用实例接口。
+ *
+ * 表示一个参数已验证、可直接执行的工具调用。
+ * 由 {@link DeclarativeTool.build} 方法创建。
+ *
+ * 生命周期：
+ * 1. `getDescription()` — 获取操作描述（用于 UI 显示）
+ * 2. `shouldConfirmExecute()` — 检查是否需要用户确认
+ * 3. `execute()` — 执行实际操作
+ *
+ * @template TParams - 工具参数类型
+ * @template TResult - 工具返回结果类型，必须继承 {@link ToolResult}
  */
 export interface ToolInvocation<
   TParams extends object,
@@ -464,8 +499,18 @@ export interface ToolParameterSchema {
 }
 
 /**
- * New base class for tools that separates validation from execution.
- * New tools should extend this class.
+ * 声明式工具的抽象基类。
+ *
+ * 所有内置工具和 MCP 工具都继承此类。它定义了工具的元数据（名称、描述、分类）
+ * 和核心生命周期方法。
+ *
+ * 设计模式：Builder 模式
+ * - `getSchema()` — 提供工具的 FunctionDeclaration（给模型）
+ * - `build(params)` — 验证参数并创建 ToolInvocation（Builder 模式）
+ * - `validateBuildAndExecute()` — 便捷方法，一步完成验证+构建+执行
+ *
+ * @template TParams - 工具参数类型
+ * @template TResult - 工具返回结果类型
  */
 export abstract class DeclarativeTool<
   TParams extends object,
@@ -675,10 +720,17 @@ export abstract class DeclarativeTool<
 }
 
 /**
- * New base class for declarative tools that separates validation from execution.
- * New tools should extend this class, which provides a `build` method that
- * validates parameters before deferring to a `createInvocation` method for
- * the final `ToolInvocation` object instantiation.
+ * 带自动参数验证的声明式工具基类。
+ *
+ * 继承此类的工具只需实现 `createInvocation()` 方法，
+ * 参数验证由基类的 `build()` 方法自动处理。
+ *
+ * 与 {@link DeclarativeTool} 的区别：
+ * - DeclarativeTool 需要子类自己实现 `build()` 方法
+ * - BaseDeclarativeTool 提供了默认的 `build()` 实现，自动调用 `createInvocation()`
+ *
+ * @template TParams - 工具参数类型
+ * @template TResult - 工具返回结果类型
  */
 export abstract class BaseDeclarativeTool<
   TParams extends object,
@@ -1092,6 +1144,14 @@ export enum ToolConfirmationOutcome {
   Cancel = 'cancel',
 }
 
+/**
+ * 工具分类枚举。
+ *
+ * 决定了工具的执行策略：
+ * - 只读类（Read/Search/Fetch）：可并行执行，无需用户确认
+ * - 变更类（Edit/Delete/Move/Execute）：顺序执行，可能需要用户确认
+ * - 特殊类（Agent/Communicate/Plan/Other）：有特定的执行语义
+ */
 export enum Kind {
   Read = 'read',
   Edit = 'edit',

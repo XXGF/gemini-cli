@@ -4,6 +4,30 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @fileoverview 调度器类型定义。
+ *
+ * 本文件定义了工具调用状态机的所有类型，包括：
+ * - {@link CoreToolCallStatus} — 工具调用的内部状态枚举
+ * - {@link ToolCallRequestInfo} — 工具调用请求信息
+ * - {@link ToolCallResponseInfo} — 工具调用响应信息
+ * - 各状态的 ToolCall 类型（Validating、Scheduled、Executing、Success、Error、Cancelled、AwaitingApproval）
+ * - {@link CompletedToolCall} — 已完成的工具调用联合类型
+ *
+ * 状态机转换：
+ * ```
+ * Validating → Scheduled → Executing → Success
+ *                                       → Error
+ *                                       → Cancelled
+ * Validating → AwaitingApproval → Scheduled
+ *                               → Cancelled
+ * Validating → Error (参数验证失败)
+ * ```
+ *
+ * @module scheduler/types
+ * @layer Core Engine - Scheduler
+ */
+
 import type { Part } from '@google/genai';
 import type {
   AnyDeclarativeTool,
@@ -20,7 +44,10 @@ import { type ApprovalMode } from '../policy/types.js';
 export const ROOT_SCHEDULER_ID = 'root';
 
 /**
- * Internal core statuses for the tool call state machine.
+ * 工具调用状态机的内部状态枚举。
+ *
+ * 每个工具调用从 Validating 开始，经过策略检查、用户确认、
+ * 实际执行等阶段，最终达到终态（Success/Error/Cancelled）。
  */
 export enum CoreToolCallStatus {
   Validating = 'validating',

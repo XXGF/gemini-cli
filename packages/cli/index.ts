@@ -6,6 +6,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @fileoverview Gemini CLI 的全局进程入口。
+ *
+ * 本文件是 Node.js 进程的启动点，负责：
+ * - 注册全局未捕获异常处理器（包含 Windows node-pty 竞态条件的特殊处理）
+ * - 调用 main() 启动应用
+ * - 处理致命错误和清理超时
+ *
+ * @module cli/index
+ * @layer CLI - Entry Point
+ */
+
 import { main } from './src/gemini.js';
 import { FatalError, writeToStderr } from '@google/gemini-cli-core';
 import { runExitCleanup } from './src/utils/cleanup.js';

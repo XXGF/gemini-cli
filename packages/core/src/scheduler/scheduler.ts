@@ -4,6 +4,34 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @fileoverview Scheduler — 事件驱动的工具执行调度器。
+ *
+ * 本文件实现了工具调用的完整生命周期管理，是工具系统的核心编排器。
+ *
+ * Scheduler 负责：
+ * - 接收模型产生的工具调用请求批次
+ * - 驱动工具调用通过完整的状态机：
+ *   Validating → Scheduled → Executing → Success/Error/Cancelled
+ *   Validating → AwaitingApproval → Scheduled/Cancelled
+ * - 策略检查（PolicyEngine）和用户确认流程
+ * - Hook 集成（BeforeTool / AfterTool）
+ * - 智能并行/顺序执行策略：
+ *   - 只读工具可并行执行
+ *   - 写入工具顺序执行
+ *   - 支持 `wait_for_previous` 参数显式控制
+ * - 尾调用（Tail Call）支持：工具可请求立即执行另一个工具
+ * - 沙箱扩展确认流程
+ *
+ * 架构组件：
+ * - {@link SchedulerStateManager} — 状态机管理
+ * - {@link ToolExecutor} — 工具实际执行
+ * - {@link ToolModificationHandler} — 工具修改处理（如编辑器修改）
+ *
+ * @module scheduler/scheduler
+ * @layer Core Engine - Scheduler
+ */
+
 import type { Config } from '../config/config.js';
 import type { AgentLoopContext } from '../config/agent-loop-context.js';
 import type { MessageBus } from '../confirmation-bus/message-bus.js';
@@ -88,8 +116,25 @@ const createErrorResponse = (
 });
 
 /**
- * Event-Driven Orchestrator for Tool Execution.
- * Coordinates execution via state updates and event listening.
+ * 事件驱动的工具执行调度器。
+ *
+ * 职责：
+ * - 接收工具调用批次并驱动其通过完整的状态机
+ * - 协调策略检查、用户确认、Hook 事件和实际执行
+ * - 管理并行/顺序执行策略
+ * - 支持请求队列（当已有批次在执行时排队）
+ *
+ * 设计模式：
+ * - 状态机模式：通过 SchedulerStateManager 管理工具调用状态转换
+ * - 波次调度（Wave Scheduling）：可并行的工具分批执行
+ * - 观察者模式：通过 MessageBus 发布状态更新事件
+ *
+ * @example
+ * ```ts
+ * const scheduler = new Scheduler({ context, messageBus, ... });
+ * const results = await scheduler.schedule(toolCallRequests, signal);
+ * // results 包含所有工具调用的完成结果
+ * ```
  */
 export class Scheduler {
   // Tracks which MessageBus instances have the legacy listener attached to prevent duplicates.
@@ -185,8 +230,14 @@ export class Scheduler {
   }
 
   /**
-   * Schedules a batch of tool calls.
-   * @returns A promise that resolves with the results of the completed batch.
+   * 调度一批工具调用。
+   *
+   * 如果当前已有批次在执行，新请求会被排队等待。
+   * 否则立即启动新批次的处理流程。
+   *
+   * @param request - 单个或多个工具调用请求
+   * @param signal - 取消信号
+   * @returns 所有工具调用的完成结果（成功/失败/取消）
    */
   async schedule(
     request: ToolCallRequestInfo | ToolCallRequestInfo[],

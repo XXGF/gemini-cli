@@ -4,6 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @fileoverview McpClientManager — MCP 客户端管理器。
+ *
+ * 本文件管理多个 MCP（Model Context Protocol）客户端的生命周期。
+ *
+ * McpClientManager 负责：
+ * - 从配置中发现和初始化 MCP 服务器连接
+ * - 管理 MCP 服务器的启动、停止、重连
+ * - 发现并注册 MCP 服务器提供的工具、提示和资源
+ * - 支持多种传输协议（stdio、SSE、Streamable HTTP）
+ * - 支持多种认证方式（OAuth 2.0 + PKCE、Google ADC、服务账号模拟）
+ * - 处理服务器状态变更事件
+ * - 支持子 Agent 的注册表隔离（通过 registries 参数）
+ *
+ * @module tools/mcp-client-manager
+ * @layer Core Engine - MCP Integration
+ */
+
 import type {
   Config,
   GeminiCLIExtension,

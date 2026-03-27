@@ -4,6 +4,32 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @fileoverview LocalAgentExecutor — 子 Agent 执行器。
+ *
+ * 本文件实现了基于 {@link LocalAgentDefinition} 的子 Agent 执行循环。
+ *
+ * LocalAgentExecutor 负责：
+ * - 创建隔离的工具注册表（克隆父级工具，排除其他 Agent 以防止递归）
+ * - 运行独立的 Agent 循环（模型调用 → 工具执行 → 结果反馈）
+ * - 处理 `complete_task` 工具调用以信号完成
+ * - 管理超时、最大轮次限制和优雅恢复（grace period）
+ * - 上下文压缩（复用 ChatCompressionService）
+ * - 活动事件报告（思维、工具调用、错误等）
+ *
+ * 生命周期：
+ * 1. `LocalAgentExecutor.create()` — 静态工厂方法，创建隔离环境
+ * 2. `executor.run(inputs, signal)` — 执行 Agent 循环直到完成/超时/取消
+ *
+ * 设计模式：
+ * - 工厂模式：通过 `create()` 静态方法创建实例，确保工具注册表正确初始化
+ * - 状态机：Agent 循环通过 AgentTurnResult 驱动状态转换
+ * - 优雅降级：超时/超轮次时给予一次恢复机会（grace period）
+ *
+ * @module agents/local-executor
+ * @layer Core Engine - Agent System
+ */
+
 import { type AgentLoopContext } from '../config/agent-loop-context.js';
 import { reportError } from '../utils/errorReporting.js';
 import { GeminiChat, StreamEventType } from '../core/geminiChat.js';
@@ -77,10 +103,12 @@ import {
 } from '../utils/fastAckHelper.js';
 import type { InjectionSource } from '../config/injectionService.js';
 
-/** A callback function to report on agent activity. */
+/** 活动事件回调函数类型，用于报告子 Agent 的执行活动（思维、工具调用、错误等） */
 export type ActivityCallback = (activity: SubagentActivityEvent) => void;
 
+/** 子 Agent 完成工具名，调用此工具表示任务完成 */
 const TASK_COMPLETE_TOOL_NAME = 'complete_task';
+/** 优雅恢复的宽限期（1 分钟），超时/超轮次后给予 Agent 最后一次机会调用 complete_task */
 const GRACE_PERIOD_MS = 60 * 1000; // 1 min
 
 /** The possible outcomes of a single agent turn. */
@@ -100,10 +128,16 @@ export function createUnauthorizedToolError(toolName: string): string {
 }
 
 /**
- * Executes an agent loop based on an {@link AgentDefinition}.
+ * 子 Agent 执行器。
  *
- * This executor runs the agent in a loop, calling tools until it calls the
- * mandatory `complete_task` tool to signal completion.
+ * 职责：
+ * - 运行独立的 Agent 循环，拥有隔离的工具注册表
+ * - 处理模型响应中的工具调用和 complete_task 信号
+ * - 管理超时、轮次限制和优雅恢复
+ *
+ * 线程安全性：每个实例独立运行，不共享可变状态
+ *
+ * @template TOutput - Agent 输出的 Zod Schema 类型
  */
 export class LocalAgentExecutor<TOutput extends z.ZodTypeAny> {
   readonly definition: LocalAgentDefinition<TOutput>;

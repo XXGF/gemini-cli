@@ -4,6 +4,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @fileoverview ToolRegistry — 工具注册表。
+ *
+ * 本文件实现了工具的注册、发现、查询和管理功能。
+ *
+ * ToolRegistry 负责：
+ * - 注册内置工具、发现工具（通过命令行）和 MCP 工具
+ * - 维护工具的活跃/排除状态（通过 excludeTools 配置）
+ * - 提供工具的 FunctionDeclaration 列表给模型
+ * - 支持工具名别名解析（历史兼容）
+ * - 支持克隆（用于子 Agent 的工具隔离）
+ *
+ * 工具优先级排序：
+ * 1. 内置工具（Built-in）
+ * 2. 发现工具（Discovered）
+ * 3. MCP 工具（按服务器名排序）
+ *
+ * @module tools/tool-registry
+ * @layer Core Engine - Tool System
+ */
+
 import type { FunctionDeclaration } from '@google/genai';
 import {
   Kind,
@@ -216,6 +237,26 @@ Signal: Signal number or \`(none)\` if no signal was received.
   }
 }
 
+/**
+ * 工具注册表。
+ *
+ * 职责：
+ * - 统一管理所有工具实例（内置 + 发现 + MCP）
+ * - 提供工具查询、过滤和排除能力
+ * - 生成模型所需的 FunctionDeclaration 列表
+ * - 支持克隆以实现子 Agent 的工具隔离
+ *
+ * 注意：被排除的工具仍然会被注册（以便后续启用），
+ * 但不会出现在 `getActiveTools()` 和 `getFunctionDeclarations()` 的结果中。
+ *
+ * @example
+ * ```ts
+ * const registry = new ToolRegistry(config, messageBus);
+ * registry.registerTool(new ReadFileTool(...));
+ * await registry.discoverAllTools();
+ * const declarations = registry.getFunctionDeclarations(modelId);
+ * ```
+ */
 export class ToolRegistry {
   // The tools keyed by tool name as seen by the LLM.
   // This includes tools which are currently not active, use `getActiveTools`

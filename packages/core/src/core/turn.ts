@@ -4,6 +4,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @fileoverview Turn — 单轮对话处理器。
+ *
+ * 本文件定义了 Agent 循环中单轮对话的所有事件类型和 Turn 类。
+ * Turn 负责：
+ * - 通过 GeminiChat 发送消息并消费流式响应
+ * - 解析模型响应中的文本、思维链、工具调用请求
+ * - 将原始 API 响应转换为统一的 ServerGeminiStreamEvent 事件流
+ * - 收集引用（Citations）并在轮次结束时输出
+ *
+ * 事件类型架构：
+ * - {@link GeminiEventType} 枚举定义了所有可能的事件类型
+ * - {@link ServerGeminiStreamEvent} 是所有事件的联合类型
+ * - 每种事件都有对应的独立类型定义（如 ServerGeminiContentEvent）
+ *
+ * @module core/turn
+ * @layer Core Engine
+ */
+
 import {
   createUserContent,
   type PartListUnion,
@@ -49,6 +68,13 @@ export interface ServerTool {
   ): Promise<ToolCallConfirmationDetails | false>;
 }
 
+/**
+ * Agent 循环中的事件类型枚举。
+ *
+ * 这些事件从 Turn 产出，经过 GeminiClient 传递到 CLI UI 层进行渲染。
+ * 事件流的典型顺序：
+ * ModelInfo → Thought* → Content* → ToolCallRequest* → Finished
+ */
 export enum GeminiEventType {
   Content = 'content',
   ToolCallRequest = 'tool_call_request',
@@ -164,6 +190,12 @@ export type ServerGeminiErrorEvent = {
   value: GeminiErrorEventValue;
 };
 
+/**
+ * 上下文压缩状态枚举。
+ *
+ * 当对话历史接近模型的上下文窗口限制时，系统会尝试压缩历史。
+ * 此枚举表示压缩操作的各种结果状态。
+ */
 export enum CompressionStatus {
   /** The compression was successful */
   COMPRESSED = 1,
@@ -234,7 +266,26 @@ export type ServerGeminiStreamEvent =
   | ServerGeminiAgentExecutionStoppedEvent
   | ServerGeminiAgentExecutionBlockedEvent;
 
-// A turn manages the agentic loop turn within the server context.
+/**
+ * 单轮对话处理器。
+ *
+ * 职责：
+ * - 封装一次完整的模型调用（发送请求 → 消费流式响应 → 解析结果）
+ * - 将 API 响应转换为统一的 {@link ServerGeminiStreamEvent} 事件流
+ * - 收集待处理的工具调用请求（pendingToolCalls）
+ * - 缓存响应文本用于 Hook 和日志
+ *
+ * 生命周期：每次 processTurn 调用创建一个新的 Turn 实例。
+ *
+ * @example
+ * ```ts
+ * const turn = new Turn(chat, promptId);
+ * for await (const event of turn.run(modelConfigKey, request, signal)) {
+ *   // 处理 Content、ToolCallRequest、Finished 等事件
+ * }
+ * // turn.pendingToolCalls 包含所有待执行的工具调用
+ * ```
+ */
 export class Turn {
   private callCounter = 0;
 
@@ -249,7 +300,25 @@ export class Turn {
     private readonly prompt_id: string,
   ) {}
 
-  // The run method yields simpler events suitable for server logic
+  /**
+   * 运行单轮对话，产出流式事件。
+   *
+   * 内部流程：
+   * 1. 通过 GeminiChat.sendMessageStream 发送请求
+   * 2. 遍历流式响应，解析每个 chunk 中的：
+   *    - 思维链（Thought）→ 产出 Thought 事件
+   *    - 文本内容 → 产出 Content 事件
+   *    - 函数调用 → 产出 ToolCallRequest 事件
+   *    - 引用信息 → 累积并在结束时产出 Citation 事件
+   * 3. 检测 finishReason 并产出 Finished 事件
+   *
+   * @param modelConfigKey - 模型配置键
+   * @param req - 用户请求内容
+   * @param signal - 取消信号
+   * @param displayContent - 可选的显示内容
+   * @param role - LLM 角色标识
+   * @yields {@link ServerGeminiStreamEvent} 事件流
+   */
   async *run(
     modelConfigKey: ModelConfigKey,
     req: PartListUnion,

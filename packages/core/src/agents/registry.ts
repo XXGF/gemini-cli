@@ -4,6 +4,31 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @fileoverview AgentRegistry — Agent 注册表。
+ *
+ * 本文件实现了 Agent 的发现、加载、验证和注册功能。
+ *
+ * AgentRegistry 负责：
+ * - 加载内置 Agent（CodebaseInvestigator、CliHelp、Generalist、Browser、MemoryManager）
+ * - 加载用户级 Agent（~/.gemini/agents/）
+ * - 加载项目级 Agent（.gemini/agents/），包含确认机制
+ * - 加载远程 A2A Agent（通过 Agent Card URL）
+ * - 加载扩展中的 Agent
+ * - 应用配置覆盖（启用/禁用、模型配置、工具配置等）
+ * - 动态注册策略规则（本地 Agent 默认 ALLOW，远程 Agent 默认 ASK_USER）
+ * - 注册模型配置（支持 inherit 和 auto 模型）
+ *
+ * Agent 加载优先级（后加载的覆盖先加载的）：
+ * 1. 内置 Agent
+ * 2. 用户级 Agent
+ * 3. 项目级 Agent
+ * 4. 扩展 Agent
+ *
+ * @module agents/registry
+ * @layer Core Engine - Agent System
+ */
+
 import * as crypto from 'node:crypto';
 import { Storage } from '../config/storage.js';
 import { CoreEvent, coreEvents } from '../utils/events.js';
@@ -29,7 +54,11 @@ import { PolicyDecision, PRIORITY_SUBAGENT_TOOL } from '../policy/types.js';
 import { A2AAgentError, AgentAuthConfigMissingError } from './a2a-errors.js';
 
 /**
- * Returns the model config alias for a given agent definition.
+ * 获取 Agent 定义对应的模型配置别名。
+ * 用于在 ModelConfigService 中注册和查找 Agent 特定的模型配置。
+ *
+ * @param definition - Agent 定义
+ * @returns 模型配置别名，格式为 `{agentName}-config`
  */
 export function getModelConfigAlias<TOutput extends z.ZodTypeAny>(
   definition: AgentDefinition<TOutput>,
@@ -38,8 +67,20 @@ export function getModelConfigAlias<TOutput extends z.ZodTypeAny>(
 }
 
 /**
- * Manages the discovery, loading, validation, and registration of
- * AgentDefinitions.
+ * Agent 注册表。
+ *
+ * 职责：
+ * - 统一管理所有 Agent 定义（内置 + 用户 + 项目 + 远程 + 扩展）
+ * - 提供 Agent 查询、启用/禁用、配置覆盖能力
+ * - 管理项目级 Agent 的确认机制（防止恶意 Agent 注入）
+ * - 动态注册策略规则和模型配置
+ *
+ * @example
+ * ```ts
+ * const registry = new AgentRegistry(config);
+ * await registry.initialize();
+ * const agent = registry.getDefinition('codebase_investigator');
+ * ```
  */
 export class AgentRegistry {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

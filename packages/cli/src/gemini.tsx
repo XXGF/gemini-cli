@@ -4,6 +4,30 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/**
+ * @fileoverview Gemini CLI 的主启动函数。
+ *
+ * 本文件包含 CLI 应用的核心启动流程，负责：
+ * - 加载配置（Settings、CLI 参数、信任文件夹）
+ * - 认证流程（OAuth、API Key、Vertex AI）
+ * - 沙箱检测与启动（Docker/Podman）
+ * - 内存优化（自动调整 V8 堆大小）
+ * - 模式分发：交互模式 / Headless 模式 / ACP 模式
+ * - 会话管理（恢复、列表、删除）
+ * - 清理注册（信号处理、遥测刷新、Hook 触发）
+ *
+ * 启动流程概览：
+ * ```
+ * main() → loadSettings() → parseArguments()
+ *        → loadCliConfig() → refreshAuth()
+ *        → sandbox? → start_sandbox() | relaunchAppInChildProcess()
+ *        → interactive? → startInteractiveUI() | runNonInteractive()
+ * ```
+ *
+ * @module cli/gemini
+ * @layer CLI - Application Bootstrap
+ */
+
 import {
   type StartupWarning,
   WarningPriority,
@@ -94,6 +118,12 @@ import { runDeferredCommand } from './deferred.js';
 import { cleanupBackgroundLogs } from './utils/logCleanup.js';
 import { SlashCommandConflictHandler } from './services/SlashCommandConflictHandler.js';
 
+/**
+ * 验证 DNS 解析顺序配置值。
+ *
+ * @param order - 配置值，支持 'ipv4first' 或 'verbatim'
+ * @returns 有效的 DNS 解析顺序，无效时返回默认值 'ipv4first'
+ */
 export function validateDnsResolutionOrder(
   order: string | undefined,
 ): DnsResolutionOrder {
@@ -111,6 +141,15 @@ export function validateDnsResolutionOrder(
   return defaultValue;
 }
 
+/**
+ * 计算 Node.js 内存参数。
+ *
+ * 将目标堆大小设为系统总内存的 50%。
+ * 如果当前堆限制已足够，返回空数组（无需重启）。
+ *
+ * @param isDebugMode - 是否启用调试日志
+ * @returns Node.js CLI 参数数组，如 ['--max-old-space-size=4096']
+ */
 export function getNodeMemoryArgs(isDebugMode: boolean): string[] {
   const totalMemoryMB = os.totalmem() / (1024 * 1024);
   const heapStats = v8.getHeapStatistics();
@@ -142,6 +181,10 @@ export function getNodeMemoryArgs(isDebugMode: boolean): string[] {
   return [];
 }
 
+/**
+ * 注册全局未处理 Promise 拒绝处理器。
+ * 记录错误并在首次发生时打开调试控制台。
+ */
 export function setupUnhandledRejectionHandler() {
   let unhandledRejectionOccurred = false;
   process.on('unhandledRejection', (reason, _promise) => {
@@ -164,6 +207,19 @@ ${reason.stack}`
   });
 }
 
+/**
+ * 启动交互式 UI。
+ *
+ * 动态导入 React/Ink 模块（延迟加载以优化启动性能），
+ * 然后渲染交互式终端 UI。
+ *
+ * @param config - 全局配置实例
+ * @param settings - 已加载的设置
+ * @param startupWarnings - 启动警告列表
+ * @param workspaceRoot - 工作区根目录
+ * @param resumedSessionData - 可选的恢复会话数据
+ * @param initializationResult - 初始化结果
+ */
 export async function startInteractiveUI(
   config: Config,
   settings: LoadedSettings,
@@ -184,6 +240,18 @@ export async function startInteractiveUI(
   );
 }
 
+/**
+ * CLI 应用的主启动函数。
+ *
+ * 完整的启动流程：
+ * 1. 加载配置和设置
+ * 2. 认证和授权
+ * 3. 沙箱检测与启动（如启用）
+ * 4. 内存优化与子进程重启（如需要）
+ * 5. 模式分发：交互模式 / Headless / ACP
+ *
+ * @throws {FatalError} 致命错误时抛出，由 index.ts 的 catch 块处理
+ */
 export async function main() {
   const cliStartupHandle = startupProfiler.start('cli_startup');
 
@@ -722,6 +790,12 @@ export async function main() {
   }
 }
 
+/**
+ * 初始化输出事件监听器并刷新缓冲区。
+ *
+ * 确保在非交互模式下，所有缓冲的输出、控制台日志和用户反馈
+ * 都能正确写入 stdout/stderr。如果已有监听器则跳过注册。
+ */
 export function initializeOutputListenersAndFlush() {
   // If there are no listeners for output, make sure we flush so output is not
   // lost.
@@ -758,6 +832,14 @@ export function initializeOutputListenersAndFlush() {
   coreEvents.drainBacklogs();
 }
 
+/**
+ * 设置父进程管理控制设置的 IPC 监听器。
+ *
+ * 在沙箱模式下，父进程会通过 IPC 发送 admin-settings 消息。
+ * 如果 Config 尚未初始化，设置会被缓存并在 Config 就绪后应用。
+ *
+ * @returns 包含 setConfig 和 cleanup 方法的对象
+ */
 function setupAdminControlsListener() {
   let pendingSettings: AdminControlsSettings | undefined;
   let config: Config | undefined;

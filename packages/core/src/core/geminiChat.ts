@@ -4,8 +4,28 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// DISCLAIMER: This is a copied version of https://github.com/googleapis/js-genai/blob/main/src/chats.ts with the intention of working around a key bug
-// where function responses are not treated as "valid" responses: https://b.corp.google.com/issues/420354090
+/**
+ * @fileoverview GeminiChat — 与 Gemini API 的会话管理层。
+ *
+ * 本文件是从 Google GenAI SDK 的 chats.ts 复制并扩展而来，
+ * 主要解决了原始 SDK 中 function response 不被视为有效响应的 bug。
+ *
+ * GeminiChat 负责：
+ * - 维护对话历史（包括综合历史和策展历史）
+ * - 封装流式 API 调用，包含重试、降级、Hook 集成
+ * - 流响应验证（检测无效流、空响应、畲形函数调用）
+ * - 对话录制（ChatRecordingService）
+ * - Token 计数跟踪
+ * - 思维签名注入（确保 API 请求验证通过）
+ *
+ * 关键设计决策：
+ * - 使用串行化 Promise 链（sendPromise）确保消息顺序发送
+ * - 区分“连接阶段”和“流阶段”的重试策略
+ * - 综合历史保留所有轮次（包括无效的），策展历史仅保留有效轮次
+ *
+ * @module core/geminiChat
+ * @layer Core Engine
+ */
 
 import {
   createUserContent,
@@ -60,6 +80,10 @@ import {
 import { coreEvents } from '../utils/events.js';
 import type { AgentLoopContext } from '../config/agent-loop-context.js';
 
+/**
+ * 流式响应中的事件类型。
+ * 用于区分正常内容 chunk、重试信号和 Hook 拦截事件。
+ */
 export enum StreamEventType {
   /** A regular content chunk from the API. */
   CHUNK = 'chunk',
@@ -79,7 +103,10 @@ export type StreamEvent =
   | { type: StreamEventType.AGENT_EXECUTION_BLOCKED; reason: string };
 
 /**
- * Options for retrying mid-stream errors (e.g. invalid content or API disconnects).
+ * 流式响应中断重试的配置选项。
+ *
+ * 当流式响应在传输过程中出错（如 SSL 错误、无效内容等）时，
+ * 使用此配置控制重试行为。与连接阶段的重试（由 retryWithBackoff 处理）独立。
  */
 interface MidStreamRetryOptions {
   /** Total number of attempts to make (1 initial + N retries). */
@@ -192,8 +219,13 @@ function extractCuratedHistory(comprehensiveHistory: Content[]): Content[] {
 }
 
 /**
- * Custom error to signal that a stream completed with invalid content,
- * which should trigger a retry.
+ * 自定义错误：流式响应完成但内容无效，应触发重试。
+ *
+ * 无效场景包括：
+ * - 没有 finishReason（流异常中断）
+ * - 没有响应文本（空响应）
+ * - 畲形函数调用（MALFORMED_FUNCTION_CALL）
+ * - 意外的工具调用（UNEXPECTED_TOOL_CALL）
  */
 export class InvalidStreamError extends Error {
   readonly type:
@@ -240,11 +272,28 @@ export class AgentExecutionBlockedError extends Error {
 }
 
 /**
- * Chat session that enables sending messages to the model with previous
- * conversation context.
+ * Gemini 对话会话管理器。
  *
- * @remarks
- * The session maintains all the turns between user and model.
+ * 职责：
+ * - 维护完整的对话历史（用户/模型交替）
+ * - 封装流式 API 调用，包含连接重试和流中断重试
+ * - 集成 BeforeModel / AfterModel / BeforeToolSelection Hook
+ * - 录制对话历史（用于 checkpoint 和审计）
+ * - 跟踪 Token 使用量
+ *
+ * 线程安全性：
+ * - 通过 sendPromise 串行化链确保消息顺序发送，不支持并发发送
+ *
+ * @example
+ * ```ts
+ * const chat = new GeminiChat(config, systemInstruction, tools, history);
+ * const stream = await chat.sendMessageStream(modelConfigKey, message, promptId, signal, role);
+ * for await (const event of stream) {
+ *   if (event.type === StreamEventType.CHUNK) {
+ *     // 处理模型响应 chunk
+ *   }
+ * }
+ * ```
  */
 export class GeminiChat {
   // A promise to represent the current state of the message being sent to the
